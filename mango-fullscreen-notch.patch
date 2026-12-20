@@ -1,5 +1,5 @@
 diff --git a/include/mango/manage/monitor.h b/include/mango/manage/monitor.h
-index a4111f6..235c0af 100644
+index a4111f6..b78cbd0 100644
 --- a/include/mango/manage/monitor.h
 +++ b/include/mango/manage/monitor.h
 @@ -46,6 +46,10 @@ struct Monitor {
@@ -13,15 +13,17 @@ index a4111f6..235c0af 100644
  	struct wl_list layers[4]; /* LayerSurface::link */
  	uint32_t seltags;
  	uint32_t tagset[2];
-@@ -86,6 +90,7 @@ struct Monitor {
+@@ -86,6 +90,9 @@ struct Monitor {
  	uint32_t hide_clients;
  	struct wlr_scene_optimized_blur *blur;
  	struct wlr_scene_rect *special_dim_rect;
 +	struct wlr_scene_rect *notch_rect; /* black notch strip, shown in fullscreen */
++	float notch_alpha;	/* current notch strip opacity, 0..1 (fades) */
++	uint64_t notch_last_ms; /* last notch fade step, CLOCK_MONOTONIC ms */
  	MangoBarDecoration *title_message_bar;
  	char last_open_surface[256];
  	struct wlr_ext_workspace_group_handle_v1 *ext_group;
-@@ -141,6 +146,10 @@ void special_sync_top_layer(bool special_active);
+@@ -141,6 +148,10 @@ void special_sync_top_layer(bool special_active);
  uint32_t get_tag_status(uint32_t tag, Monitor *m);
  uint32_t get_tags_first_tag_num(uint32_t source_tags);
  uint32_t get_tags_first_tag(uint32_t source_tags);
@@ -142,7 +144,7 @@ index 3d76607..2dd4990 100644
  	} else {
  		c->bw = c->no_border ? 0 : config.borderpx;
 diff --git a/src/manage/monitor.c b/src/manage/monitor.c
-index 1c15b2b..1df0167 100644
+index 1c15b2b..6bb3671 100644
 --- a/src/manage/monitor.c
 +++ b/src/manage/monitor.c
 @@ -25,7 +25,9 @@
@@ -155,7 +157,7 @@ index 1c15b2b..1df0167 100644
  #include <scenefx/render/fx_renderer/fx_renderer.h>
  #include <scenefx/types/wlr_scene.h>
  #include <unistd.h>
-@@ -46,6 +48,102 @@
+@@ -46,6 +48,165 @@
  #include <wlr/types/wlr_single_pixel_buffer_v1.h>
  #include <wlr/types/wlr_switch.h>
  
@@ -233,32 +235,95 @@ index 1c15b2b..1df0167 100644
 +
 +/*
 + * While the selected (currently displayed) client is fullscreen, cover
-+ * the reserved notch rows with an opaque black rect (macOS paints this
-+ * strip black too), so the bar/wallpaper behind it does not show
-+ * through around the notch. Focusing a non-fullscreen window hides it.
++ * the reserved notch rows with a black rect (macOS paints this strip
++ * black too), so the bar/wallpaper behind it does not show through
++ * around the notch. Focusing a non-fullscreen window hides it. The
++ * strip fades in/out over NOTCH_FADE_MS, like macOS, unless animations
++ * are disabled in the config.
 + */
++#define NOTCH_FADE_MS 250.0f
++
++static uint64_t notch_now_ms(void) {
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
++}
++
++static void monitor_apply_notch_rect(Monitor *m, int32_t inset, bool enabled) {
++	if (inset > 0) {
++		wlr_scene_rect_set_size(m->notch_rect, m->m.width, inset);
++		wlr_scene_node_set_position(&m->notch_rect->node, m->m.x, m->m.y);
++	}
++	wlr_scene_rect_set_color(m->notch_rect,
++							 (float[4]){0.0f, 0.0f, 0.0f, m->notch_alpha});
++	wlr_scene_node_set_enabled(&m->notch_rect->node, enabled);
++}
++
++/* Desired state: strip shown only while the selected client is fullscreen. */
++static bool monitor_notch_wanted(Monitor *m, int32_t *inset) {
++	struct wlr_box fs_box;
++	monitor_fullscreen_box(m, &fs_box);
++	*inset = fs_box.y - m->m.y;
++	return *inset > 0 && m->sel && m->sel->isfullscreen &&
++		   VISIBLEON(m->sel, m);
++}
++
 +void monitor_update_notch_rect(Monitor *m) {
 +	if (!m || !m->notch_rect)
 +		return;
-+	struct wlr_box fs_box;
-+	monitor_fullscreen_box(m, &fs_box);
-+	int32_t inset = fs_box.y - m->m.y;
-+	bool show = inset > 0 && m->sel && m->sel->isfullscreen &&
-+				VISIBLEON(m->sel, m);
-+	if (!show) {
-+		wlr_scene_node_set_enabled(&m->notch_rect->node, false);
++	int32_t inset;
++	bool show = monitor_notch_wanted(m, &inset);
++	if (!config.animations) {
++		m->notch_alpha = show ? 1.0f : 0.0f;
++		m->notch_last_ms = notch_now_ms();
++		monitor_apply_notch_rect(m, inset, show);
 +		return;
 +	}
-+	wlr_scene_rect_set_color(m->notch_rect, (float[4]){0.0f, 0.0f, 0.0f, 1.0f});
-+	wlr_scene_rect_set_size(m->notch_rect, m->m.width, inset);
-+	wlr_scene_node_set_position(&m->notch_rect->node, m->m.x, m->m.y);
-+	wlr_scene_node_set_enabled(&m->notch_rect->node, true);
++	/* Animation runs in monitor_draw_notch_frame(); just make sure the
++	 * node is live while fading and that a frame gets scheduled. */
++	monitor_apply_notch_rect(m, inset, show || m->notch_alpha > 0.0f);
++	if (m->wlr_output)
++		wlr_output_schedule_frame(m->wlr_output);
++}
++
++/* Per-frame fade step; returns true while more frames are needed. */
++static bool monitor_draw_notch_frame(Monitor *m) {
++	if (!m || !m->notch_rect)
++		return false;
++	int32_t inset;
++	bool show = monitor_notch_wanted(m, &inset);
++	float target = show ? 1.0f : 0.0f;
++	if (!config.animations) {
++		if (m->notch_alpha != target) {
++			m->notch_alpha = target;
++			m->notch_last_ms = notch_now_ms();
++			monitor_apply_notch_rect(m, inset, show);
++		}
++		return false;
++	}
++	uint64_t now = notch_now_ms();
++	if (m->notch_last_ms == 0)
++		m->notch_last_ms = now;
++	float step = (float)(now - m->notch_last_ms) / NOTCH_FADE_MS;
++	m->notch_last_ms = now;
++	if (m->notch_alpha < target) {
++		m->notch_alpha += step;
++		if (m->notch_alpha > target)
++			m->notch_alpha = target;
++	} else if (m->notch_alpha > target) {
++		m->notch_alpha -= step;
++		if (m->notch_alpha < target)
++			m->notch_alpha = target;
++	}
++	monitor_apply_notch_rect(m, inset,
++							 m->notch_alpha > 0.0f || target > 0.0f);
++	return m->notch_alpha != target;
 +}
 +
  bool is_special_active(const Monitor *m) {
  	return m && !m->isoverview && (m->tagset[m->seltags] & TAG0_MASK);
  }
-@@ -888,6 +986,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
+@@ -888,6 +1049,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
  		(float[4]){0.0f, 0.0f, 0.0f, config.special_dim});
  	special_update_dim(m);
  
@@ -270,7 +335,7 @@ index 1c15b2b..1df0167 100644
  	// ext workspace group
  	m->ext_group = wlr_ext_workspace_group_handle_v1_create(
  		server.ext_workspace_manager, EXT_WORKSPACE_ENABLE_CAPS);
-@@ -971,6 +1074,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
+@@ -971,6 +1137,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
  		wlr_scene_node_destroy(&m->special_dim_rect->node);
  		m->special_dim_rect = NULL;
  	}
@@ -281,7 +346,7 @@ index 1c15b2b..1df0167 100644
  	title_message_bar_finish(m);
  	if (m->skip_frame_timeout) {
  		monitor_stop_skip_frame_timer(m);
-@@ -1167,6 +1274,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
+@@ -1167,6 +1337,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
  		/* Get the effective monitor geometry to use for surfaces */
  		wlr_output_layout_get_box(server.output_layout, m->wlr_output, &m->m);
  		m->w = m->m;
@@ -289,4 +354,12 @@ index 1c15b2b..1df0167 100644
 +		monitor_update_notch_rect(m);
  		mon_pos_offsetx = m->m.x - oldx;
  		mon_pos_offsety = m->m.y - oldy;
+ 
+@@ -1441,6 +1613,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
+ 	wl_list_for_each_safe(l, tmpl, &server.fadeout_layers, fadeout_link) {
+ 		need_more_frames = layer_draw_fadeout_frame(l) || need_more_frames;
+ 	}
++	need_more_frames = monitor_draw_notch_frame(m) || need_more_frames;
+ 	wl_list_for_each(c, &server.clients, link) {
+ 		need_more_frames = client_draw_frame(c) || need_more_frames;
  
