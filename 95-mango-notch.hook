@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = mangowm
+
+[Action]
+Description = Rebuilding patched Mango (fullscreen notch) for updated mangowm...
+When = PostTransaction
+Exec = /usr/local/lib/mango-notch/update.sh

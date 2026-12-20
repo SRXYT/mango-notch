@@ -1,0 +1,289 @@
+diff --git a/include/mango/manage/monitor.h b/include/mango/manage/monitor.h
+index a4111f6..235c0af 100644
+--- a/include/mango/manage/monitor.h
++++ b/include/mango/manage/monitor.h
+@@ -46,6 +46,10 @@ struct Monitor {
+ 	struct wl_event_source *skip_frame_timeout;
+ 	struct wlr_box m;		  /* monitor area, layout-relative */
+ 	struct wlr_box w;		  /* window area, layout-relative */
++	int32_t notch_top_inset;   /* native panel px from panel top to below a
++							      top-attached notch (0 = none) */
++	int32_t notch_panel_width; /* native panel width px */
++	int32_t notch_panel_height; /* native panel height px */
+ 	struct wl_list layers[4]; /* LayerSurface::link */
+ 	uint32_t seltags;
+ 	uint32_t tagset[2];
+@@ -86,6 +90,7 @@ struct Monitor {
+ 	uint32_t hide_clients;
+ 	struct wlr_scene_optimized_blur *blur;
+ 	struct wlr_scene_rect *special_dim_rect;
++	struct wlr_scene_rect *notch_rect; /* black notch strip, shown in fullscreen */
+ 	MangoBarDecoration *title_message_bar;
+ 	char last_open_surface[256];
+ 	struct wlr_ext_workspace_group_handle_v1 *ext_group;
+@@ -141,6 +146,10 @@ void special_sync_top_layer(bool special_active);
+ uint32_t get_tag_status(uint32_t tag, Monitor *m);
+ uint32_t get_tags_first_tag_num(uint32_t source_tags);
+ uint32_t get_tags_first_tag(uint32_t source_tags);
++/* Fullscreen area: monitor area inset below a top-attached display notch. */
++void monitor_fullscreen_box(Monitor *m, struct wlr_box *out);
++/* Show/hide the opaque black rect over the notch strip for fullscreen. */
++void monitor_update_notch_rect(Monitor *m);
+ void monitor_copy_tag_layout(Monitor *target, const Monitor *source,
+ 							 uint32_t tag);
+ Monitor *monitor_at_point(double x, double y);
+diff --git a/src/dispatch/bind.c b/src/dispatch/bind.c
+index 66042b1..e3563c5 100644
+--- a/src/dispatch/bind.c
++++ b/src/dispatch/bind.c
+@@ -1894,10 +1894,14 @@ int32_t toggle_fullscreen(const Arg *arg) {
+ 	sel->is_in_scratchpad = 0;
+ 	sel->isnamedscratchpad = 0;
+ 
+-	if (sel->isfullscreen)
+-		client_set_fullscreen(sel, 0, true);
+-	else
++	if (sel->isfullscreen) {
++		/* Exiting fullscreen via the toggle key lands maximized across
++		 * the work area instead of restoring the half-tile proportion. */
++		client_set_fullscreen(sel, 0, false);
++		client_set_maximize_screen(sel, 1, true);
++	} else {
+ 		client_set_fullscreen(sel, 1, true);
++	}
+ 	return 0;
+ }
+ 
+diff --git a/src/layout/arrange.c b/src/layout/arrange.c
+index 1217262..7383d2d 100644
+--- a/src/layout/arrange.c
++++ b/src/layout/arrange.c
+@@ -1266,6 +1266,7 @@ void pre_calculate_before_arrange(Monitor *m, bool want_animation,
+ 					   stack_num);
+ 
+ 	special_update_dim(m);
++	monitor_update_notch_rect(m);
+ }
+ 
+ // remap tags through map; unmapped tags stay as-is.
+diff --git a/src/layout/scroll.c b/src/layout/scroll.c
+index b5ca9ea..fbe106d 100644
+--- a/src/layout/scroll.c
++++ b/src/layout/scroll.c
+@@ -163,9 +163,12 @@ void vertical_scroll_adjust_fullandmax(Client *c, struct wlr_box *target_geom) {
+ 					 : cur_gappoh;
+ 
+ 	if (c->isfullscreen) {
+-		target_geom->width = m->m.width;
+-		target_geom->height = m->m.height;
+-		target_geom->x = m->m.x;
++		struct wlr_box fs_box;
++		monitor_fullscreen_box(m, &fs_box);
++		target_geom->width = fs_box.width;
++		target_geom->height = fs_box.height;
++		target_geom->x = fs_box.x;
++		target_geom->y = fs_box.y;
+ 		return;
+ 	}
+ 
+@@ -207,9 +210,12 @@ void horizontal_scroll_adjust_fullandmax(Client *c,
+ 					 : cur_gappov;
+ 
+ 	if (c->isfullscreen) {
+-		target_geom->height = m->m.height;
+-		target_geom->width = m->m.width;
+-		target_geom->y = m->m.y;
++		struct wlr_box fs_box;
++		monitor_fullscreen_box(m, &fs_box);
++		target_geom->width = fs_box.width;
++		target_geom->height = fs_box.height;
++		target_geom->x = fs_box.x;
++		target_geom->y = fs_box.y;
+ 		return;
+ 	}
+ 
+@@ -741,7 +747,9 @@ void vertical_scroller(Monitor *m) {
+ 	vertical_scroll_adjust_fullandmax(heads[focus_index]->client, &target_geom);
+ 
+ 	if (heads[focus_index]->client->isfullscreen) {
+-		target_geom.y = m->m.y;
++		struct wlr_box fs_box;
++		monitor_fullscreen_box(m, &fs_box);
++		target_geom.y = fs_box.y;
+ 		vertical_check_scroller_root_inside_mon(heads[focus_index]->client,
+ 												&target_geom);
+ 		scroller_arrange_stack_vertical_node(heads[focus_index], target_geom,
+diff --git a/src/manage/client.c b/src/manage/client.c
+index 3d76607..60b9057 100644
+--- a/src/manage/client.c
++++ b/src/manage/client.c
+@@ -3632,8 +3632,11 @@ void client_set_fullscreen(
+ 		c->isfakefullscreen = 0;
+ 
+ 		c->bw = 0;
+-		if (!is_scroller_layout(c->mon) || c->isfloating)
+-			resize(c, c->mon->m, (ResizeOpts){.interact = 1});
++		if (!is_scroller_layout(c->mon) || c->isfloating) {
++			struct wlr_box fs_box;
++			monitor_fullscreen_box(c->mon, &fs_box);
++			resize(c, fs_box, (ResizeOpts){.interact = 1});
++		}
+ 
+ 	} else {
+ 		c->bw = c->no_border ? 0 : config.borderpx;
+diff --git a/src/manage/monitor.c b/src/manage/monitor.c
+index 1c15b2b..9446b6c 100644
+--- a/src/manage/monitor.c
++++ b/src/manage/monitor.c
+@@ -25,7 +25,9 @@
+ #include "mango/manage/tab.h"
+ #include "mango/manage/xwayland_primary.h"
+ #include "mango/workspace_overview/workspace_overview.h"
++#include <dirent.h>
+ #include <fcntl.h>
++#include <math.h>
+ #include <scenefx/render/fx_renderer/fx_renderer.h>
+ #include <scenefx/types/wlr_scene.h>
+ #include <unistd.h>
+@@ -46,6 +48,109 @@
+ #include <wlr/types/wlr_single_pixel_buffer_v1.h>
+ #include <wlr/types/wlr_switch.h>
+ 
++/*
++ * Reads the kernel-reported cutout geometry for this output from
++ * /sys/class/drm/card*-<connector>/cutout_geometry (Apple Silicon panels):
++ * panel_width panel_height x y width height top_radius bottom_radius
++ * notch_rows, in native panel pixels. Only a top-attached cutout (y == 0)
++ * reserves rows at the top; anything else leaves the inset at 0.
++ */
++static void monitor_update_notch(Monitor *m) {
++	m->notch_top_inset = 0;
++	m->notch_panel_width = 0;
++	m->notch_panel_height = 0;
++	if (!m->wlr_output || !m->wlr_output->name)
++		return;
++
++	char suffix[64];
++	snprintf(suffix, sizeof(suffix), "-%s", m->wlr_output->name);
++	size_t suffix_len = strlen(suffix);
++
++	DIR *drm = opendir("/sys/class/drm");
++	if (!drm)
++		return;
++	struct dirent *ent;
++	while ((ent = readdir(drm)) != NULL) {
++		size_t len = strlen(ent->d_name);
++		if (len <= suffix_len ||
++			strcmp(ent->d_name + len - suffix_len, suffix) != 0)
++			continue;
++		char path[PATH_MAX];
++		snprintf(path, sizeof(path), "/sys/class/drm/%s/cutout_geometry",
++				 ent->d_name);
++		FILE *f = fopen(path, "r");
++		if (!f)
++			continue;
++		int32_t values[9];
++		int32_t n = 0;
++		while (n < 9 && fscanf(f, "%d", &values[n]) == 1)
++			n++;
++		fclose(f);
++		if (n == 9) {
++			m->notch_panel_width = values[0];
++			m->notch_panel_height = values[1];
++			if (values[3] == 0) /* cutout y: attached to the top edge */
++				m->notch_top_inset = values[8];
++		}
++		break;
++	}
++	closedir(drm);
++}
++
++/* monitor area moved below the notch rows, like macOS fullscreen */
++void monitor_fullscreen_box(Monitor *m, struct wlr_box *out) {
++	if (!m || !out)
++		return;
++	*out = m->m;
++	if (m->notch_top_inset <= 0 || m->notch_panel_width <= 0 ||
++		m->m.width <= 0 || m->m.height <= 0)
++		return;
++	/* Kernel already offering notch-free timing: mode is shorter than
++	 * the full panel, so there is nothing left to inset. */
++	double mode_height =
++		(double)m->m.height * m->notch_panel_width / m->m.width;
++	if (m->notch_panel_height > 0 &&
++		mode_height < m->notch_panel_height - 2)
++		return;
++	int32_t inset = (int32_t)lround((double)m->notch_top_inset * m->m.width /
++									m->notch_panel_width);
++	if (inset <= 0 || inset >= m->m.height)
++		return;
++	out->y += inset;
++	out->height -= inset;
++}
++
++/*
++ * While a fullscreen client is visible, cover the reserved notch rows
++ * with an opaque black rect (macOS paints this strip black too), so the
++ * bar/wallpaper behind it does not show through around the notch.
++ */
++void monitor_update_notch_rect(Monitor *m) {
++	if (!m || !m->notch_rect)
++		return;
++	struct wlr_box fs_box;
++	monitor_fullscreen_box(m, &fs_box);
++	int32_t inset = fs_box.y - m->m.y;
++	bool show = false;
++	if (inset > 0) {
++		Client *c;
++		wl_list_for_each(c, &server.clients, link) {
++			if (c->isfullscreen && VISIBLEON(c, m)) {
++				show = true;
++				break;
++			}
++		}
++	}
++	if (!show) {
++		wlr_scene_node_set_enabled(&m->notch_rect->node, false);
++		return;
++	}
++	wlr_scene_rect_set_color(m->notch_rect, (float[4]){0.0f, 0.0f, 0.0f, 1.0f});
++	wlr_scene_rect_set_size(m->notch_rect, m->m.width, inset);
++	wlr_scene_node_set_position(&m->notch_rect->node, m->m.x, m->m.y);
++	wlr_scene_node_set_enabled(&m->notch_rect->node, true);
++}
++
+ bool is_special_active(const Monitor *m) {
+ 	return m && !m->isoverview && (m->tagset[m->seltags] & TAG0_MASK);
+ }
+@@ -888,6 +993,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
+ 		(float[4]){0.0f, 0.0f, 0.0f, config.special_dim});
+ 	special_update_dim(m);
+ 
++	m->notch_rect = wlr_scene_rect_create(server.layers[LyrSpecialDim], 1, 1,
++										  (float[4]){0.0f, 0.0f, 0.0f, 1.0f});
++	wlr_scene_node_set_enabled(&m->notch_rect->node, false);
++	monitor_update_notch_rect(m);
++
+ 	// ext workspace group
+ 	m->ext_group = wlr_ext_workspace_group_handle_v1_create(
+ 		server.ext_workspace_manager, EXT_WORKSPACE_ENABLE_CAPS);
+@@ -971,6 +1081,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
+ 		wlr_scene_node_destroy(&m->special_dim_rect->node);
+ 		m->special_dim_rect = NULL;
+ 	}
++	if (m->notch_rect) {
++		wlr_scene_node_destroy(&m->notch_rect->node);
++		m->notch_rect = NULL;
++	}
+ 	title_message_bar_finish(m);
+ 	if (m->skip_frame_timeout) {
+ 		monitor_stop_skip_frame_timer(m);
+@@ -1167,6 +1281,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
+ 		/* Get the effective monitor geometry to use for surfaces */
+ 		wlr_output_layout_get_box(server.output_layout, m->wlr_output, &m->m);
+ 		m->w = m->m;
++		monitor_update_notch(m);
++		monitor_update_notch_rect(m);
+ 		mon_pos_offsetx = m->m.x - oldx;
+ 		mon_pos_offsety = m->m.y - oldy;
+ 
