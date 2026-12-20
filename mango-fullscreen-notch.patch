@@ -114,10 +114,20 @@ index b5ca9ea..fbe106d 100644
  												&target_geom);
  		scroller_arrange_stack_vertical_node(heads[focus_index], target_geom,
 diff --git a/src/manage/client.c b/src/manage/client.c
-index 3d76607..60b9057 100644
+index 3d76607..2dd4990 100644
 --- a/src/manage/client.c
 +++ b/src/manage/client.c
-@@ -3632,8 +3632,11 @@ void client_set_fullscreen(
+@@ -3134,6 +3134,9 @@ void client_focus(Client *c, int32_t lift) {
+ 
+ 		// change border color
+ 		c->isurgent = 0;
++
++		// notch strip follows the newly selected window
++		monitor_update_notch_rect(c->mon);
+ 	}
+ 
+ 	// update other monitor focus disappear
+@@ -3632,8 +3635,11 @@ void client_set_fullscreen(
  		c->isfakefullscreen = 0;
  
  		c->bw = 0;
@@ -132,7 +142,7 @@ index 3d76607..60b9057 100644
  	} else {
  		c->bw = c->no_border ? 0 : config.borderpx;
 diff --git a/src/manage/monitor.c b/src/manage/monitor.c
-index 1c15b2b..9446b6c 100644
+index 1c15b2b..1df0167 100644
 --- a/src/manage/monitor.c
 +++ b/src/manage/monitor.c
 @@ -25,7 +25,9 @@
@@ -145,7 +155,7 @@ index 1c15b2b..9446b6c 100644
  #include <scenefx/render/fx_renderer/fx_renderer.h>
  #include <scenefx/types/wlr_scene.h>
  #include <unistd.h>
-@@ -46,6 +48,109 @@
+@@ -46,6 +48,102 @@
  #include <wlr/types/wlr_single_pixel_buffer_v1.h>
  #include <wlr/types/wlr_switch.h>
  
@@ -222,9 +232,10 @@ index 1c15b2b..9446b6c 100644
 +}
 +
 +/*
-+ * While a fullscreen client is visible, cover the reserved notch rows
-+ * with an opaque black rect (macOS paints this strip black too), so the
-+ * bar/wallpaper behind it does not show through around the notch.
++ * While the selected (currently displayed) client is fullscreen, cover
++ * the reserved notch rows with an opaque black rect (macOS paints this
++ * strip black too), so the bar/wallpaper behind it does not show
++ * through around the notch. Focusing a non-fullscreen window hides it.
 + */
 +void monitor_update_notch_rect(Monitor *m) {
 +	if (!m || !m->notch_rect)
@@ -232,16 +243,8 @@ index 1c15b2b..9446b6c 100644
 +	struct wlr_box fs_box;
 +	monitor_fullscreen_box(m, &fs_box);
 +	int32_t inset = fs_box.y - m->m.y;
-+	bool show = false;
-+	if (inset > 0) {
-+		Client *c;
-+		wl_list_for_each(c, &server.clients, link) {
-+			if (c->isfullscreen && VISIBLEON(c, m)) {
-+				show = true;
-+				break;
-+			}
-+		}
-+	}
++	bool show = inset > 0 && m->sel && m->sel->isfullscreen &&
++				VISIBLEON(m->sel, m);
 +	if (!show) {
 +		wlr_scene_node_set_enabled(&m->notch_rect->node, false);
 +		return;
@@ -255,7 +258,7 @@ index 1c15b2b..9446b6c 100644
  bool is_special_active(const Monitor *m) {
  	return m && !m->isoverview && (m->tagset[m->seltags] & TAG0_MASK);
  }
-@@ -888,6 +993,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
+@@ -888,6 +986,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
  		(float[4]){0.0f, 0.0f, 0.0f, config.special_dim});
  	special_update_dim(m);
  
@@ -267,7 +270,7 @@ index 1c15b2b..9446b6c 100644
  	// ext workspace group
  	m->ext_group = wlr_ext_workspace_group_handle_v1_create(
  		server.ext_workspace_manager, EXT_WORKSPACE_ENABLE_CAPS);
-@@ -971,6 +1081,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
+@@ -971,6 +1074,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
  		wlr_scene_node_destroy(&m->special_dim_rect->node);
  		m->special_dim_rect = NULL;
  	}
@@ -278,7 +281,7 @@ index 1c15b2b..9446b6c 100644
  	title_message_bar_finish(m);
  	if (m->skip_frame_timeout) {
  		monitor_stop_skip_frame_timer(m);
-@@ -1167,6 +1281,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
+@@ -1167,6 +1274,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
  		/* Get the effective monitor geometry to use for surfaces */
  		wlr_output_layout_get_box(server.output_layout, m->wlr_output, &m->m);
  		m->w = m->m;
