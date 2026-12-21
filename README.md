@@ -41,6 +41,11 @@ Patch to [Mango](https://github.com/DreamMaoMao/mango) (0.19.x):
   rows). Pointer input also passes through the notch strip to the
   bar beneath it, so bar widgets remain clickable in fullscreen
   after hovering to reveal them.
+- Related config tip (not in the patch): the GNOME polkit
+  authentication dialog is a normal toplevel and stacks *below*
+  fullscreen windows, becoming hidden and unclickable. Keep it
+  reachable with a window rule in your Mango config:
+  `window_rule=app_id:^polkit-gnome-authentication-agent-1$,is_overlay:1`
 
 There is no Mango plugin API for compositor behavior (DMS shell plugins
 are widgets only), so this ships as a patch plus an auto-rebuild hook.
