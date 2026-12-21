@@ -23,6 +23,11 @@ Patch to [Mango](https://github.com/DreamMaoMao/mango) (0.19.x):
   `togglefullscreen` keybind lands maximized instead of restoring the
   previous tile proportion. Drop the `src/dispatch/bind.c` hunk from the
   patch if you don't want that.
+- Square bottom corners on panels with square bottoms: when a window
+  reaches the bottom work-area edge and the kernel reports zero panel
+  bottom corner radii (e.g. MacBook panels: `corner_radius 34 34 0 0`),
+  its bottom corners are squared to match the bezel instead of leaving
+  a rounded reveal. Floating windows keep all-over rounding.
 - Optional config `gap_outer_top` (unset = same as
   `gap_outer_vertical`): separate outer gap above windows, below the
   bar's exclusive zone. Useful with a bar whose exclusive zone is

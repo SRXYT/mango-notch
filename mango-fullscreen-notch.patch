@@ -11,10 +11,10 @@ index 98f95d2..f1c3dbe 100644
  	uint32_t special_gappiv;
  	uint32_t special_gappoh;
 diff --git a/include/mango/manage/monitor.h b/include/mango/manage/monitor.h
-index a4111f6..b78cbd0 100644
+index a4111f6..35c6852 100644
 --- a/include/mango/manage/monitor.h
 +++ b/include/mango/manage/monitor.h
-@@ -46,6 +46,10 @@ struct Monitor {
+@@ -46,6 +46,12 @@ struct Monitor {
  	struct wl_event_source *skip_frame_timeout;
  	struct wlr_box m;		  /* monitor area, layout-relative */
  	struct wlr_box w;		  /* window area, layout-relative */
@@ -22,10 +22,12 @@ index a4111f6..b78cbd0 100644
 +							      top-attached notch (0 = none) */
 +	int32_t notch_panel_width; /* native panel width px */
 +	int32_t notch_panel_height; /* native panel height px */
++	bool panel_bottom_rounded; /* kernel reports nonzero bottom panel
++							      corner radii (false = square/unknown) */
  	struct wl_list layers[4]; /* LayerSurface::link */
  	uint32_t seltags;
  	uint32_t tagset[2];
-@@ -86,6 +90,9 @@ struct Monitor {
+@@ -86,6 +92,9 @@ struct Monitor {
  	uint32_t hide_clients;
  	struct wlr_scene_optimized_blur *blur;
  	struct wlr_scene_rect *special_dim_rect;
@@ -35,7 +37,7 @@ index a4111f6..b78cbd0 100644
  	MangoBarDecoration *title_message_bar;
  	char last_open_surface[256];
  	struct wlr_ext_workspace_group_handle_v1 *ext_group;
-@@ -141,6 +148,10 @@ void special_sync_top_layer(bool special_active);
+@@ -141,6 +150,10 @@ void special_sync_top_layer(bool special_active);
  uint32_t get_tag_status(uint32_t tag, Monitor *m);
  uint32_t get_tags_first_tag_num(uint32_t source_tags);
  uint32_t get_tags_first_tag(uint32_t source_tags);
@@ -46,6 +48,35 @@ index a4111f6..b78cbd0 100644
  void monitor_copy_tag_layout(Monitor *target, const Monitor *source,
  							 uint32_t tag);
  Monitor *monitor_at_point(double x, double y);
+diff --git a/src/animation/client.c b/src/animation/client.c
+index df7b532..b52edf2 100644
+--- a/src/animation/client.c
++++ b/src/animation/client.c
+@@ -280,10 +280,20 @@ struct fx_corner_radii set_client_corner_location(Client *c) {
+ 		current_corner_location.top_left = 0;
+ 		current_corner_location.top_right = 0;
+ 	}
+-	if (target_geom.y + target_geom.height - config.border_radius >=
+-		c->mon->m.y + c->mon->m.height) {
+-		current_corner_location.bottom_left = 0;
+-		current_corner_location.bottom_right = 0;
++	/* Bottom corners follow the panel shape: when the window reaches
++	 * the bottom work-area edge and the panel's bottom corners are
++	 * square (kernel-reported radius 0), square them too instead of
++	 * leaving a rounded reveal against the square bezel. */
++	{
++		int32_t bottom_gap =
++			server.enable_gaps ? (int32_t)c->mon->gappov : 0;
++		if (!c->mon->panel_bottom_rounded &&
++			target_geom.y + target_geom.height - config.border_radius >=
++				c->mon->m.y + c->mon->m.height - bottom_gap -
++					config.border_radius) {
++			current_corner_location.bottom_left = 0;
++			current_corner_location.bottom_right = 0;
++		}
+ 	}
+ 	return current_corner_location;
+ }
 diff --git a/src/config/option_defs.c b/src/config/option_defs.c
 index 3750252..639d259 100644
 --- a/src/config/option_defs.c
@@ -214,7 +245,7 @@ index ddb55ff..f829e7a 100644
  		m->w = usable_area;
  		arrange(m, false, false);
 diff --git a/src/manage/monitor.c b/src/manage/monitor.c
-index 1c15b2b..4bea540 100644
+index 1c15b2b..c966d71 100644
 --- a/src/manage/monitor.c
 +++ b/src/manage/monitor.c
 @@ -25,7 +25,9 @@
@@ -227,7 +258,7 @@ index 1c15b2b..4bea540 100644
  #include <scenefx/render/fx_renderer/fx_renderer.h>
  #include <scenefx/types/wlr_scene.h>
  #include <unistd.h>
-@@ -46,6 +48,178 @@
+@@ -46,6 +48,197 @@
  #include <wlr/types/wlr_single_pixel_buffer_v1.h>
  #include <wlr/types/wlr_switch.h>
  
@@ -242,6 +273,7 @@ index 1c15b2b..4bea540 100644
 +	m->notch_top_inset = 0;
 +	m->notch_panel_width = 0;
 +	m->notch_panel_height = 0;
++	m->panel_bottom_rounded = false;
 +	if (!m->wlr_output || !m->wlr_output->name)
 +		return;
 +
@@ -274,6 +306,24 @@ index 1c15b2b..4bea540 100644
 +			m->notch_panel_height = values[1];
 +			if (values[3] == 0) /* cutout y: attached to the top edge */
 +				m->notch_top_inset = values[8];
++		}
++		/* Panel corner radii (top_left top_right bottom_right
++		 * bottom_left), native px: many built-in panels have square
++		 * bottom corners (0) under rounded top ones. */
++		snprintf(path, sizeof(path), "/sys/class/drm/%s/panel_geometry",
++				 ent->d_name);
++		FILE *pf = fopen(path, "r");
++		if (pf) {
++			char line[256];
++			while (fgets(line, sizeof(line), pf)) {
++				int32_t tl, tr, br, bl;
++				if (sscanf(line, "corner_radius %d %d %d %d", &tl, &tr, &br,
++						   &bl) == 4) {
++					m->panel_bottom_rounded = (br > 0 || bl > 0);
++					break;
++				}
++			}
++			fclose(pf);
 +		}
 +		break;
 +	}
@@ -406,7 +456,7 @@ index 1c15b2b..4bea540 100644
  bool is_special_active(const Monitor *m) {
  	return m && !m->isoverview && (m->tagset[m->seltags] & TAG0_MASK);
  }
-@@ -888,6 +1062,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
+@@ -888,6 +1081,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
  		(float[4]){0.0f, 0.0f, 0.0f, config.special_dim});
  	special_update_dim(m);
  
@@ -418,7 +468,7 @@ index 1c15b2b..4bea540 100644
  	// ext workspace group
  	m->ext_group = wlr_ext_workspace_group_handle_v1_create(
  		server.ext_workspace_manager, EXT_WORKSPACE_ENABLE_CAPS);
-@@ -971,6 +1150,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
+@@ -971,6 +1169,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
  		wlr_scene_node_destroy(&m->special_dim_rect->node);
  		m->special_dim_rect = NULL;
  	}
@@ -429,7 +479,7 @@ index 1c15b2b..4bea540 100644
  	title_message_bar_finish(m);
  	if (m->skip_frame_timeout) {
  		monitor_stop_skip_frame_timer(m);
-@@ -1167,6 +1350,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
+@@ -1167,6 +1369,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
  		/* Get the effective monitor geometry to use for surfaces */
  		wlr_output_layout_get_box(server.output_layout, m->wlr_output, &m->m);
  		m->w = m->m;
@@ -438,7 +488,7 @@ index 1c15b2b..4bea540 100644
  		mon_pos_offsetx = m->m.x - oldx;
  		mon_pos_offsety = m->m.y - oldy;
  
-@@ -1441,6 +1626,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
+@@ -1441,6 +1645,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
  	wl_list_for_each_safe(l, tmpl, &server.fadeout_layers, fadeout_link) {
  		need_more_frames = layer_draw_fadeout_frame(l) || need_more_frames;
  	}
