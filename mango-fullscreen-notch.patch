@@ -303,7 +303,7 @@ index 1021513..89831f1 100644
  			struct wlr_scene_surface *scene_surface =
  				wlr_scene_surface_try_from_buffer(
 diff --git a/src/manage/monitor.c b/src/manage/monitor.c
-index 1c15b2b..e1989e8 100644
+index 1c15b2b..f3d7399 100644
 --- a/src/manage/monitor.c
 +++ b/src/manage/monitor.c
 @@ -25,7 +25,9 @@
@@ -523,11 +523,13 @@ index 1c15b2b..e1989e8 100644
  bool is_special_active(const Monitor *m) {
  	return m && !m->isoverview && (m->tagset[m->seltags] & TAG0_MASK);
  }
-@@ -888,6 +1090,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
+@@ -888,6 +1090,13 @@ void handle_new_output(struct wl_listener *listener, void *data) {
  		(float[4]){0.0f, 0.0f, 0.0f, config.special_dim});
  	special_update_dim(m);
  
-+	m->notch_rect = wlr_scene_rect_create(server.layers[LyrSpecialDim], 1, 1,
++	/* Topmost layer: must also cover overlay-layer bar surfaces, which
++	 * Mango maps to LyrSpecialOverlay (above LyrSpecialDim). */
++	m->notch_rect = wlr_scene_rect_create(server.layers[LyrBlock], 1, 1,
 +										  (float[4]){0.0f, 0.0f, 0.0f, 1.0f});
 +	wlr_scene_node_set_enabled(&m->notch_rect->node, false);
 +	monitor_update_notch_rect(m);
@@ -535,7 +537,7 @@ index 1c15b2b..e1989e8 100644
  	// ext workspace group
  	m->ext_group = wlr_ext_workspace_group_handle_v1_create(
  		server.ext_workspace_manager, EXT_WORKSPACE_ENABLE_CAPS);
-@@ -971,6 +1178,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
+@@ -971,6 +1180,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
  		wlr_scene_node_destroy(&m->special_dim_rect->node);
  		m->special_dim_rect = NULL;
  	}
@@ -546,7 +548,7 @@ index 1c15b2b..e1989e8 100644
  	title_message_bar_finish(m);
  	if (m->skip_frame_timeout) {
  		monitor_stop_skip_frame_timer(m);
-@@ -1167,6 +1378,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
+@@ -1167,6 +1380,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
  		/* Get the effective monitor geometry to use for surfaces */
  		wlr_output_layout_get_box(server.output_layout, m->wlr_output, &m->m);
  		m->w = m->m;
@@ -555,7 +557,7 @@ index 1c15b2b..e1989e8 100644
  		mon_pos_offsetx = m->m.x - oldx;
  		mon_pos_offsety = m->m.y - oldy;
  
-@@ -1441,6 +1654,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
+@@ -1441,6 +1656,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
  	wl_list_for_each_safe(l, tmpl, &server.fadeout_layers, fadeout_link) {
  		need_more_frames = layer_draw_fadeout_frame(l) || need_more_frames;
  	}
