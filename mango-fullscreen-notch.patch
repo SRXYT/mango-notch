@@ -49,10 +49,10 @@ index a4111f6..35c6852 100644
  							 uint32_t tag);
  Monitor *monitor_at_point(double x, double y);
 diff --git a/src/animation/client.c b/src/animation/client.c
-index df7b532..b52edf2 100644
+index df7b532..bde8e75 100644
 --- a/src/animation/client.c
 +++ b/src/animation/client.c
-@@ -280,10 +280,20 @@ struct fx_corner_radii set_client_corner_location(Client *c) {
+@@ -280,10 +280,22 @@ struct fx_corner_radii set_client_corner_location(Client *c) {
  		current_corner_location.top_left = 0;
  		current_corner_location.top_right = 0;
  	}
@@ -63,12 +63,14 @@ index df7b532..b52edf2 100644
 +	/* Bottom corners follow the panel shape: when the window reaches
 +	 * the bottom work-area edge and the panel's bottom corners are
 +	 * square (kernel-reported radius 0), square them too instead of
-+	 * leaving a rounded reveal against the square bezel. */
++	 * leaving a rounded reveal against the square bezel. Decided from
++	 * the settled geometry, not the animated one, so the corners don't
++	 * flip partway through open or float<->tile animations. */
 +	{
 +		int32_t bottom_gap =
 +			server.enable_gaps ? (int32_t)c->mon->gappov : 0;
 +		if (!c->mon->panel_bottom_rounded &&
-+			target_geom.y + target_geom.height - config.border_radius >=
++			c->geom.y + c->geom.height - config.border_radius >=
 +				c->mon->m.y + c->mon->m.height - bottom_gap -
 +					config.border_radius) {
 +			current_corner_location.bottom_left = 0;
