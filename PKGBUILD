@@ -6,7 +6,7 @@
 # installed mangowm version.
 
 pkgname=mangowm-notch
-pkgver=0.19.18
+pkgver=0.19.19
 pkgrel=1
 pkgdesc="Mango compositor fullscreen notch handling (auto-rebuilt on mangowm upgrades)"
 arch=('aarch64' 'x86_64')
