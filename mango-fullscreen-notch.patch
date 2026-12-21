@@ -112,6 +112,21 @@ index 3750252..9cb826a 100644
  	config.scratchpad_width_ratio =
  		CLAMP_FLOAT(config.scratchpad_width_ratio, 0.0f, 1.0f);
  	config.scratchpad_height_ratio =
+diff --git a/src/config/reapply.c b/src/config/reapply.c
+index 68ef866..4873b66 100644
+--- a/src/config/reapply.c
++++ b/src/config/reapply.c
+@@ -201,6 +201,10 @@ void reset_option(void) {
+ 		if (m->wlr_output->enabled) {
+ 			title_message_bar_apply_config(m);
+ 			title_message_bar_update(m);
++			/* Recompute the work area under the new config (exclusive
++			 * zones + gap_outer_top) instead of arranging into the
++			 * stale box from before the reload. */
++			arrange_layers(m);
+ 			arrange(m, false, false);
+ 		}
+ 	}
 diff --git a/src/dispatch/bind.c b/src/dispatch/bind.c
 index 66042b1..e3563c5 100644
 --- a/src/dispatch/bind.c
