@@ -134,6 +134,41 @@ index 66042b1..e3563c5 100644
  	return 0;
  }
  
+diff --git a/src/input/pointer.c b/src/input/pointer.c
+index a316da6..6cad477 100644
+--- a/src/input/pointer.c
++++ b/src/input/pointer.c
+@@ -1319,9 +1319,18 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
+ 				struct wlr_box box = pointer_client_warp_box(cc);
+ 				sx = (server.cursor->x - box.x - cc->bw) * scale;
+ 				sy = (server.cursor->y - box.y - cc->bw) * scale;
+-				if (wlr_region_confine(region, sx, sy, sx + dx * scale,
+-									   sy + dy * scale, &sx_confined,
+-									   &sy_confined)) {
++				if (cc->isfullscreen &&
++					constraint->type ==
++						WLR_POINTER_CONSTRAINT_V1_CONFINED &&
++					dy < 0 && server.cursor->y <= box.y + cc->bw + 1) {
++					/* Let a confined cursor escape past the top edge
++					 * into the notch strip so the revealed bar can be
++					 * used; locked (game) constraints are unaffected. */
++					pointer_deactivate_active_constraint();
++				} else if (wlr_region_confine(region, sx, sy,
++											  sx + dx * scale,
++											  sy + dy * scale, &sx_confined,
++											  &sy_confined)) {
+ 					dx = (sx_confined - sx) / scale;
+ 					dy = (sy_confined - sy) / scale;
+ 				} else {
+@@ -1336,6 +1345,8 @@ void pointer_process_motion(uint32_t time, struct wlr_input_device *device,
+ 			struct wlr_box box = pointer_client_warp_box(rule_client);
+ 			double min_x = box.x + rule_client->bw + CONFINE_POINTER_MARGIN;
+ 			double min_y = box.y + rule_client->bw + CONFINE_POINTER_MARGIN;
++			if (rule_client->isfullscreen)
++				min_y = rule_client->mon->m.y;
+ 			double max_x = box.x + box.width - rule_client->bw -
+ 						   CONFINE_POINTER_MARGIN - 1;
+ 			double max_y = box.y + box.height - rule_client->bw -
 diff --git a/src/layout/arrange.c b/src/layout/arrange.c
 index 1217262..7383d2d 100644
 --- a/src/layout/arrange.c
@@ -268,7 +303,7 @@ index 1021513..89831f1 100644
  			struct wlr_scene_surface *scene_surface =
  				wlr_scene_surface_try_from_buffer(
 diff --git a/src/manage/monitor.c b/src/manage/monitor.c
-index 1c15b2b..7ec0bc2 100644
+index 1c15b2b..e1989e8 100644
 --- a/src/manage/monitor.c
 +++ b/src/manage/monitor.c
 @@ -25,7 +25,9 @@
@@ -281,7 +316,7 @@ index 1c15b2b..7ec0bc2 100644
  #include <scenefx/render/fx_renderer/fx_renderer.h>
  #include <scenefx/types/wlr_scene.h>
  #include <unistd.h>
-@@ -46,6 +48,204 @@
+@@ -46,6 +48,206 @@
  #include <wlr/types/wlr_single_pixel_buffer_v1.h>
  #include <wlr/types/wlr_switch.h>
  
@@ -411,14 +446,16 @@ index 1c15b2b..7ec0bc2 100644
 +
 +/* macOS reveals the menu bar while the pointer is over the top strip:
 + * the faded-out rect uncovers the bar surfaces beneath it. Moving the
-+ * pointer back below the strip lets it fade back in. */
++ * pointer back below the strip lets it fade back in. The strip's lower
++ * 2px count as hovering too: a pointer confined to the fullscreen
++ * surface rests exactly at its top edge and can never go above it. */
 +static bool monitor_cursor_over_notch(Monitor *m, int32_t inset) {
 +	if (!server.cursor)
 +		return false;
 +	double cx = server.cursor->x;
 +	double cy = server.cursor->y;
 +	return cx >= m->m.x && cx < m->m.x + m->m.width && cy >= m->m.y &&
-+		   cy < m->m.y + inset;
++		   cy < m->m.y + inset + 2;
 +}
 +
 +/* Desired state: strip shown only while the selected client is
@@ -486,7 +523,7 @@ index 1c15b2b..7ec0bc2 100644
  bool is_special_active(const Monitor *m) {
  	return m && !m->isoverview && (m->tagset[m->seltags] & TAG0_MASK);
  }
-@@ -888,6 +1088,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
+@@ -888,6 +1090,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
  		(float[4]){0.0f, 0.0f, 0.0f, config.special_dim});
  	special_update_dim(m);
  
@@ -498,7 +535,7 @@ index 1c15b2b..7ec0bc2 100644
  	// ext workspace group
  	m->ext_group = wlr_ext_workspace_group_handle_v1_create(
  		server.ext_workspace_manager, EXT_WORKSPACE_ENABLE_CAPS);
-@@ -971,6 +1176,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
+@@ -971,6 +1178,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
  		wlr_scene_node_destroy(&m->special_dim_rect->node);
  		m->special_dim_rect = NULL;
  	}
@@ -509,7 +546,7 @@ index 1c15b2b..7ec0bc2 100644
  	title_message_bar_finish(m);
  	if (m->skip_frame_timeout) {
  		monitor_stop_skip_frame_timer(m);
-@@ -1167,6 +1376,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
+@@ -1167,6 +1378,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
  		/* Get the effective monitor geometry to use for surfaces */
  		wlr_output_layout_get_box(server.output_layout, m->wlr_output, &m->m);
  		m->w = m->m;
@@ -518,7 +555,7 @@ index 1c15b2b..7ec0bc2 100644
  		mon_pos_offsetx = m->m.x - oldx;
  		mon_pos_offsety = m->m.y - oldy;
  
-@@ -1441,6 +1652,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
+@@ -1441,6 +1654,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
  	wl_list_for_each_safe(l, tmpl, &server.fadeout_layers, fadeout_link) {
  		need_more_frames = layer_draw_fadeout_frame(l) || need_more_frames;
  	}
