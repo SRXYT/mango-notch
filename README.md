@@ -29,11 +29,18 @@ Patch to [Mango](https://github.com/DreamMaoMao/mango) (0.19.x):
   its bottom corners are squared to match the bezel instead of leaving
   a rounded reveal. Floating windows keep all-over rounding.
 - Optional config `gap_outer_top` (unset = same as
-  `gap_outer_vertical`): separate outer gap above windows, below the
-  bar's exclusive zone. Useful with a bar whose exclusive zone is
-  taller than its visible surface (e.g. notch-aware bars), where
-  `gap_outer_top=0` makes the visible top gap match the side/bottom
-  outer gaps.
+  `gap_outer_vertical`; may be negative to overlap the exclusive
+  zone): separate outer gap above windows, below the bar's exclusive
+  zone. Useful with a bar whose exclusive zone is taller than its
+  visible surface (e.g. notch-aware bars), where a negative value
+  makes the visible top gap match the side/bottom outer gaps. The
+  fullscreen inset tracks the same delta, so a fullscreen window can
+  sit flush under the bar surface with no wallpaper band between
+  bar and window (at the cost of overlapping the notch's reserved
+  rows by the delta; the housing itself is shorter than the reserved
+  rows). Pointer input also passes through the notch strip to the
+  bar beneath it, so bar widgets remain clickable in fullscreen
+  after hovering to reveal them.
 
 There is no Mango plugin API for compositor behavior (DMS shell plugins
 are widgets only), so this ships as a patch plus an auto-rebuild hook.

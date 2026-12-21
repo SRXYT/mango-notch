@@ -1,12 +1,14 @@
 diff --git a/include/mango/config/parse.h b/include/mango/config/parse.h
-index 98f95d2..f1c3dbe 100644
+index 98f95d2..a61e40e 100644
 --- a/include/mango/config/parse.h
 +++ b/include/mango/config/parse.h
-@@ -554,6 +554,7 @@ typedef struct {
+@@ -554,6 +554,9 @@ typedef struct {
  	uint32_t gappiv;
  	uint32_t gappoh;
  	uint32_t gappov;
-+	uint32_t gap_outer_top; /* top-only outer gap; UINT32_MAX = use gappov */
++	int32_t gap_outer_top; /* top-only outer gap (may be negative to
++							      overlap the exclusive zone);
++							      INT32_MIN = use gappov */
  	uint32_t special_gappih;
  	uint32_t special_gappiv;
  	uint32_t special_gappoh;
@@ -80,7 +82,7 @@ index df7b532..bde8e75 100644
  	return current_corner_location;
  }
 diff --git a/src/config/option_defs.c b/src/config/option_defs.c
-index 3750252..639d259 100644
+index 3750252..9cb826a 100644
 --- a/src/config/option_defs.c
 +++ b/src/config/option_defs.c
 @@ -1063,6 +1063,8 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
@@ -96,7 +98,7 @@ index 3750252..639d259 100644
  	config.gappiv = 5;
  	config.gappoh = 10;
  	config.gappov = 10;
-+	config.gap_outer_top = UINT32_MAX;
++	config.gap_outer_top = INT32_MIN;
  	config.scratchpad_width_ratio = 0.8f;
  	config.scratchpad_height_ratio = 0.9f;
  	config.special_dim = 0.5f;
@@ -104,9 +106,9 @@ index 3750252..639d259 100644
  	config.gappiv = CLAMP_INT(config.gappiv, 0, 1000);
  	config.gappoh = CLAMP_INT(config.gappoh, 0, 1000);
  	config.gappov = CLAMP_INT(config.gappov, 0, 1000);
-+	if (config.gap_outer_top == UINT32_MAX)
++	if (config.gap_outer_top == INT32_MIN)
 +		config.gap_outer_top = config.gappov;
-+	config.gap_outer_top = CLAMP_INT(config.gap_outer_top, 0, 1000);
++	config.gap_outer_top = CLAMP_INT(config.gap_outer_top, -1000, 1000);
  	config.scratchpad_width_ratio =
  		CLAMP_FLOAT(config.scratchpad_width_ratio, 0.0f, 1.0f);
  	config.scratchpad_height_ratio =
@@ -246,8 +248,27 @@ index ddb55ff..f829e7a 100644
  	if (!wlr_box_equal(&usable_area, &m->w)) {
  		m->w = usable_area;
  		arrange(m, false, false);
+diff --git a/src/manage/misc.c b/src/manage/misc.c
+index 1021513..89831f1 100644
+--- a/src/manage/misc.c
++++ b/src/manage/misc.c
+@@ -298,6 +298,14 @@ void node_at_point(double x, double y, struct wlr_surface **psurface,
+ 			break;
+ 		}
+ 
++		/* The fullscreen notch strip is purely visual: pointer events
++		 * in the strip belong to whatever is beneath it (the bar), so
++		 * skip past it to the next layer down instead of stopping. */
++		if (cm && cm->notch_rect && cm->notch_rect->node.enabled &&
++			node == &cm->notch_rect->node) {
++			continue;
++		}
++
+ 		if (node->type == WLR_SCENE_NODE_BUFFER) {
+ 			struct wlr_scene_surface *scene_surface =
+ 				wlr_scene_surface_try_from_buffer(
 diff --git a/src/manage/monitor.c b/src/manage/monitor.c
-index 1c15b2b..c966d71 100644
+index 1c15b2b..7ec0bc2 100644
 --- a/src/manage/monitor.c
 +++ b/src/manage/monitor.c
 @@ -25,7 +25,9 @@
@@ -260,7 +281,7 @@ index 1c15b2b..c966d71 100644
  #include <scenefx/render/fx_renderer/fx_renderer.h>
  #include <scenefx/types/wlr_scene.h>
  #include <unistd.h>
-@@ -46,6 +48,197 @@
+@@ -46,6 +48,204 @@
  #include <wlr/types/wlr_single_pixel_buffer_v1.h>
  #include <wlr/types/wlr_switch.h>
  
@@ -349,6 +370,13 @@ index 1c15b2b..c966d71 100644
 +		return;
 +	int32_t inset = (int32_t)lround((double)m->notch_top_inset * m->m.width /
 +									m->notch_panel_width);
++	/* Track the top-gap adjustment: when gap_outer_top is below gappov
++	 * (0 when unset), the fullscreen top moves up by the same delta so
++	 * it can sit flush under the bar surface instead of leaving a
++	 * wallpaper band between the bar and the fullscreen window. */
++	inset -= (int32_t)config.gappov - config.gap_outer_top;
++	if (inset < 0)
++		inset = 0;
 +	if (inset <= 0 || inset >= m->m.height)
 +		return;
 +	out->y += inset;
@@ -458,7 +486,7 @@ index 1c15b2b..c966d71 100644
  bool is_special_active(const Monitor *m) {
  	return m && !m->isoverview && (m->tagset[m->seltags] & TAG0_MASK);
  }
-@@ -888,6 +1081,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
+@@ -888,6 +1088,11 @@ void handle_new_output(struct wl_listener *listener, void *data) {
  		(float[4]){0.0f, 0.0f, 0.0f, config.special_dim});
  	special_update_dim(m);
  
@@ -470,7 +498,7 @@ index 1c15b2b..c966d71 100644
  	// ext workspace group
  	m->ext_group = wlr_ext_workspace_group_handle_v1_create(
  		server.ext_workspace_manager, EXT_WORKSPACE_ENABLE_CAPS);
-@@ -971,6 +1169,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
+@@ -971,6 +1176,10 @@ void handle_output_destroy(struct wl_listener *listener, void *data) {
  		wlr_scene_node_destroy(&m->special_dim_rect->node);
  		m->special_dim_rect = NULL;
  	}
@@ -481,7 +509,7 @@ index 1c15b2b..c966d71 100644
  	title_message_bar_finish(m);
  	if (m->skip_frame_timeout) {
  		monitor_stop_skip_frame_timer(m);
-@@ -1167,6 +1369,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
+@@ -1167,6 +1376,8 @@ void handle_output_layout_change(struct wl_listener *listener, void *data) {
  		/* Get the effective monitor geometry to use for surfaces */
  		wlr_output_layout_get_box(server.output_layout, m->wlr_output, &m->m);
  		m->w = m->m;
@@ -490,7 +518,7 @@ index 1c15b2b..c966d71 100644
  		mon_pos_offsetx = m->m.x - oldx;
  		mon_pos_offsety = m->m.y - oldy;
  
-@@ -1441,6 +1645,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
+@@ -1441,6 +1652,7 @@ void handle_output_frame(struct wl_listener *listener, void *data) {
  	wl_list_for_each_safe(l, tmpl, &server.fadeout_layers, fadeout_link) {
  		need_more_frames = layer_draw_fadeout_frame(l) || need_more_frames;
  	}
