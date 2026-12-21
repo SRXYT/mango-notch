@@ -1,3 +1,15 @@
+diff --git a/include/mango/config/parse.h b/include/mango/config/parse.h
+index 98f95d2..f1c3dbe 100644
+--- a/include/mango/config/parse.h
++++ b/include/mango/config/parse.h
+@@ -554,6 +554,7 @@ typedef struct {
+ 	uint32_t gappiv;
+ 	uint32_t gappoh;
+ 	uint32_t gappov;
++	uint32_t gap_outer_top; /* top-only outer gap; UINT32_MAX = use gappov */
+ 	uint32_t special_gappih;
+ 	uint32_t special_gappiv;
+ 	uint32_t special_gappoh;
 diff --git a/include/mango/manage/monitor.h b/include/mango/manage/monitor.h
 index a4111f6..b78cbd0 100644
 --- a/include/mango/manage/monitor.h
@@ -34,6 +46,37 @@ index a4111f6..b78cbd0 100644
  void monitor_copy_tag_layout(Monitor *target, const Monitor *source,
  							 uint32_t tag);
  Monitor *monitor_at_point(double x, double y);
+diff --git a/src/config/option_defs.c b/src/config/option_defs.c
+index 3750252..639d259 100644
+--- a/src/config/option_defs.c
++++ b/src/config/option_defs.c
+@@ -1063,6 +1063,8 @@ bool parse_option(Config *config, char *key, char *value, int line_number) {
+ 		config->gappoh = atoi(value);
+ 	} else if (strcmp(key, "gap_outer_vertical") == 0) {
+ 		config->gappov = atoi(value);
++	} else if (strcmp(key, "gap_outer_top") == 0) {
++		config->gap_outer_top = atoi(value);
+ 	} else if (strcmp(key, "scratchpad_width_ratio") == 0) {
+ 		config->scratchpad_width_ratio = atof(value);
+ 	} else if (strcmp(key, "scratchpad_height_ratio") == 0) {
+@@ -2603,6 +2605,7 @@ void set_value_default() {
+ 	config.gappiv = 5;
+ 	config.gappoh = 10;
+ 	config.gappov = 10;
++	config.gap_outer_top = UINT32_MAX;
+ 	config.scratchpad_width_ratio = 0.8f;
+ 	config.scratchpad_height_ratio = 0.9f;
+ 	config.special_dim = 0.5f;
+@@ -3112,6 +3115,9 @@ void override_config(void) {
+ 	config.gappiv = CLAMP_INT(config.gappiv, 0, 1000);
+ 	config.gappoh = CLAMP_INT(config.gappoh, 0, 1000);
+ 	config.gappov = CLAMP_INT(config.gappov, 0, 1000);
++	if (config.gap_outer_top == UINT32_MAX)
++		config.gap_outer_top = config.gappov;
++	config.gap_outer_top = CLAMP_INT(config.gap_outer_top, 0, 1000);
+ 	config.scratchpad_width_ratio =
+ 		CLAMP_FLOAT(config.scratchpad_width_ratio, 0.0f, 1.0f);
+ 	config.scratchpad_height_ratio =
 diff --git a/src/dispatch/bind.c b/src/dispatch/bind.c
 index 66042b1..e3563c5 100644
 --- a/src/dispatch/bind.c
@@ -143,6 +186,33 @@ index 3d76607..2dd4990 100644
  
  	} else {
  		c->bw = c->no_border ? 0 : config.borderpx;
+diff --git a/src/manage/layer.c b/src/manage/layer.c
+index ddb55ff..f829e7a 100644
+--- a/src/manage/layer.c
++++ b/src/manage/layer.c
+@@ -148,6 +148,22 @@ void arrange_layers(Monitor *m) {
+ 		}
+ 	}
+ 
++	/* Optional separate top outer gap: layouts add gappov symmetrically
++	 * inside the work area, so shift its top edge here to net out to
++	 * gap_outer_top above the exclusive-zone edge. */
++	if (server.enable_gaps && config.gap_outer_top != config.gappov) {
++		int32_t delta =
++			(int32_t)config.gappov - (int32_t)config.gap_outer_top;
++		usable_area.y -= delta;
++		usable_area.height += delta;
++		if (usable_area.y < m->m.y) {
++			usable_area.height -= (m->m.y - usable_area.y);
++			usable_area.y = m->m.y;
++		}
++		if (usable_area.height < 1)
++			usable_area.height = 1;
++	}
++
+ 	if (!wlr_box_equal(&usable_area, &m->w)) {
+ 		m->w = usable_area;
+ 		arrange(m, false, false);
 diff --git a/src/manage/monitor.c b/src/manage/monitor.c
 index 1c15b2b..4bea540 100644
 --- a/src/manage/monitor.c

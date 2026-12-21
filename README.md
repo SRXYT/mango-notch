@@ -23,6 +23,12 @@ Patch to [Mango](https://github.com/DreamMaoMao/mango) (0.19.x):
   `togglefullscreen` keybind lands maximized instead of restoring the
   previous tile proportion. Drop the `src/dispatch/bind.c` hunk from the
   patch if you don't want that.
+- Optional config `gap_outer_top` (unset = same as
+  `gap_outer_vertical`): separate outer gap above windows, below the
+  bar's exclusive zone. Useful with a bar whose exclusive zone is
+  taller than its visible surface (e.g. notch-aware bars), where
+  `gap_outer_top=0` makes the visible top gap match the side/bottom
+  outer gaps.
 
 There is no Mango plugin API for compositor behavior (DMS shell plugins
 are widgets only), so this ships as a patch plus an auto-rebuild hook.
